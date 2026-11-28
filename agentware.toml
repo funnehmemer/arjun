@@ -1,0 +1,14 @@
+# Arjun — Agentware manifest (placeholder, gate A13)
+# Minimal manifest for the Agentware submission; fields will grow as the
+# build lands inside the 27-30 Nov 2026 window.
+
+[agent]
+name = "arjun"
+description = "Always-on consumer-protection agent: T&C Change Sentinel with a judge-operable kill switch and hash-chained evidence packs."
+
+[entry]
+skill = "tc-change-sentinel"
+
+[safety]
+kill_switch = true
+evidence_hash_chain = "sha256"
