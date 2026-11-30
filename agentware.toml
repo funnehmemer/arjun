@@ -12,9 +12,10 @@ dependencies = "stdlib-only"
 skill = "tc-change-sentinel"
 command = "python3 -m arjun demo"
 cli = "python3 -m arjun [--home DIR] <command>"
+commands = "init, add, snapshot, check, watch, approve, halt, resume, verify, export, audit, status, demo"
 
 [skills.active]
-tc-change-sentinel = "Watch terms/privacy pages, detect changes (SHA-256 + diff), check them against user rules, gate on approval, seal evidence packs in a SHA-256 hash chain."
+tc-change-sentinel = "Watch terms/privacy pages (one-shot check or polling watch mode), detect changes (SHA-256 + diff), check them against user rules, gate on approval, seal evidence packs in a SHA-256 hash chain; verify recomputes the chain and re-hashes the snapshots each pack references."
 
 [skills.roadmap]
 session-permission-auditor = "Reviews active sessions and granted permissions."

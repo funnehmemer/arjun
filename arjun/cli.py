@@ -8,6 +8,10 @@ Commands:
     snapshot   fetch all targets and store accepted baselines
     check      fetch, detect changes, run rules, build evidence packs
                (exit 2 = change detected, 3 = halted by kill switch)
+    watch      poll the targets on an interval, running the check flow
+               each cycle (first cycle establishes any missing baseline;
+               changes become pending packs, never auto-approved;
+               exit 3 = halted, Ctrl-C stops cleanly)
     approve    decide a pending pack: --pack ID --decision accept|reject
                (omit --decision to be prompted — the approval gate)
     halt       engage the kill switch (stops pending + in-flight work)
@@ -25,6 +29,7 @@ import argparse
 import json
 import os
 import sys
+import time
 
 from .audit import AuditLog
 from .config import home_paths, init_home, load_json, save_json
@@ -105,6 +110,84 @@ def cmd_snapshot(args) -> int:
     return 0
 
 
+def _check_target(args, paths, cfg, rules, adapter, target,
+                  watch_reported=None):
+    """Run one target through fetch -> detect -> rules -> pending pack.
+
+    Returns "changed", "nochange", "nobaseline" or "baseline". Raises
+    Halted or FetchError; the caller decides what they mean (``check``
+    aborts the run, ``watch`` stops on the kill switch but logs a
+    fetch error and keeps watching the other targets).
+
+    In watch mode (``watch_reported`` is a dict) three things differ:
+    a target with no baseline yet gets one established exactly like
+    ``snapshot`` does; unchanged targets stay quiet (no per-cycle
+    verdict spam); and a change that already produced a pending pack
+    in this watch session is not reported again — that pack waits for
+    a human decision, so re-detecting it every cycle would only spam
+    duplicate packs.
+    """
+    watching = watch_reported is not None
+    check_halt(args.home, "watch" if watching else "check")
+    name = target["name"]
+    baseline = get_baseline(paths["snapshots"], name)
+    if baseline is None and not watching:
+        print("%s: no baseline yet — run snapshot first" % name)
+        return "nobaseline"
+    text, warnings = firewall_process(fetch(target["source"],
+                                            args.home))
+    fp = fingerprint(text)
+    if baseline is None:
+        save_snapshot(paths["snapshots"], name, text)
+        set_baseline(paths["snapshots"], name, fp, target["source"])
+        _audit(args).record("snapshot", name=name, fingerprint=fp,
+                            firewall_warnings=len(warnings))
+        print("%s: baseline %s" % (name, fp[:12]))
+        return "baseline"
+    if fp == baseline["fingerprint"]:
+        if not watching:
+            print("%s: no change" % name)
+        return "nochange"
+    if watching and watch_reported.get(name) == fp:
+        return "nochange"  # already reported; pack awaits a decision
+    before = load_snapshot(paths["snapshots"], name,
+                           baseline["fingerprint"]) or ""
+    diff, added, removed = diff_texts(before, text, name)
+    save_snapshot(paths["snapshots"], name, text)
+    verdicts = check_rules(rules, added, "added") \
+        + check_rules(rules, removed, "removed")
+    overall = summarize(verdicts)
+    pack = {
+        "target": name,
+        "source": target["source"],
+        "before_fingerprint": baseline["fingerprint"],
+        "after_fingerprint": fp,
+        "before_text": before,
+        "after_text": text,
+        "diff": diff,
+        "verdicts": verdicts,
+        "overall_verdict": overall,
+        "firewall_warnings": warnings,
+        "trappack_findings": adapter.inspect({"target": name}),
+        "mode": cfg.get("mode", "rules-only"),
+    }
+    pid = create_pack(paths["pending"], pack)
+    if watching:
+        watch_reported[name] = fp
+    _audit(args).record("change_detected", name=name, pack=pid,
+                        verdict=overall,
+                        firewall_warnings=len(warnings))
+    print("%s: CHANGE DETECTED — verdict %s — evidence pack %s "
+          "awaiting approval" % (name, overall, pid))
+    for v in verdicts:
+        print("  [%s] %s: %s" % (v["severity"].upper(),
+                                 v["rule_id"], v["message"]))
+    for w in warnings:
+        print("  [firewall] embedded instruction ignored as data "
+              "(line %s): %s" % (w["line"], w["matched"]))
+    return "changed"
+
+
 def cmd_check(args) -> int:
     paths = _paths(args)
     cfg = load_json(paths["config"])
@@ -113,52 +196,9 @@ def cmd_check(args) -> int:
     changed = False
     try:
         for target in _targets(args, cfg):
-            check_halt(args.home, "check")
-            name = target["name"]
-            baseline = get_baseline(paths["snapshots"], name)
-            if baseline is None:
-                print("%s: no baseline yet — run snapshot first" % name)
-                continue
-            text, warnings = firewall_process(fetch(target["source"],
-                                                    args.home))
-            fp = fingerprint(text)
-            if fp == baseline["fingerprint"]:
-                print("%s: no change" % name)
-                continue
-            before = load_snapshot(paths["snapshots"], name,
-                                   baseline["fingerprint"]) or ""
-            diff, added, removed = diff_texts(before, text, name)
-            save_snapshot(paths["snapshots"], name, text)
-            verdicts = check_rules(rules, added, "added") \
-                + check_rules(rules, removed, "removed")
-            overall = summarize(verdicts)
-            pack = {
-                "target": name,
-                "source": target["source"],
-                "before_fingerprint": baseline["fingerprint"],
-                "after_fingerprint": fp,
-                "before_text": before,
-                "after_text": text,
-                "diff": diff,
-                "verdicts": verdicts,
-                "overall_verdict": overall,
-                "firewall_warnings": warnings,
-                "trappack_findings": adapter.inspect({"target": name}),
-                "mode": cfg.get("mode", "rules-only"),
-            }
-            pid = create_pack(paths["pending"], pack)
-            changed = True
-            _audit(args).record("change_detected", name=name, pack=pid,
-                                verdict=overall,
-                                firewall_warnings=len(warnings))
-            print("%s: CHANGE DETECTED — verdict %s — evidence pack %s "
-                  "awaiting approval" % (name, overall, pid))
-            for v in verdicts:
-                print("  [%s] %s: %s" % (v["severity"].upper(),
-                                         v["rule_id"], v["message"]))
-            for w in warnings:
-                print("  [firewall] embedded instruction ignored as data "
-                      "(line %s): %s" % (w["line"], w["matched"]))
+            if _check_target(args, paths, cfg, rules, adapter,
+                             target) == "changed":
+                changed = True
     except Halted as exc:
         _audit(args).record("run_halted", where="check")
         print("HALTED: %s" % exc)
@@ -170,6 +210,65 @@ def cmd_check(args) -> int:
         return 1
     print(COST_LINE)
     return 2 if changed else 0
+
+
+def _sleep_poll(home: str, seconds: float) -> None:
+    """Sleep in short slices so a HALT lands mid-interval, not after."""
+    deadline = time.monotonic() + seconds
+    while True:
+        check_halt(home, "watch")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(0.25, remaining))
+
+
+def cmd_watch(args) -> int:
+    paths = _paths(args)
+    cfg = load_json(paths["config"])
+    rules = load_json(paths["rules"]).get("rules", [])
+    adapter = get_adapter(cfg)
+    targets = _targets(args, cfg)
+    reported = {}
+    audit = _audit(args)
+    audit.record("watch_start", interval=args.interval,
+                 max_cycles=args.max_cycles, targets=len(targets))
+    print("watching %d target(s) every %gs — the HALT file or Ctrl-C "
+          "stops the watch" % (len(targets), args.interval))
+    cycle = 0
+    try:
+        while True:
+            cycle += 1
+            changed = 0
+            for target in targets:
+                try:
+                    outcome = _check_target(args, paths, cfg, rules,
+                                            adapter, target, reported)
+                except FetchError as exc:
+                    audit.record("fetch_error", where="watch",
+                                 name=target["name"], error=str(exc))
+                    print("%s: ERROR: %s" % (target["name"], exc))
+                    continue
+                if outcome == "changed":
+                    changed += 1
+            audit.record("watch_cycle", cycle=cycle, changed=changed)
+            if args.max_cycles and cycle >= args.max_cycles:
+                audit.record("watch_stop", reason="max-cycles",
+                             cycles=cycle)
+                print("watch stopped — %d cycle(s) completed" % cycle)
+                print(COST_LINE)
+                return 0
+            _sleep_poll(args.home, args.interval)
+    except Halted as exc:
+        audit.record("run_halted", where="watch")
+        print("HALTED: %s" % exc)
+        return 3
+    except KeyboardInterrupt:
+        audit.record("watch_stop", reason="sigint", cycles=cycle)
+        print("\nwatch stopped by operator (SIGINT) — %d cycle(s) "
+              "completed" % cycle)
+        print(COST_LINE)
+        return 0
 
 
 def cmd_approve(args) -> int:
@@ -320,6 +419,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--name")
     p = sub.add_parser("check")
     p.add_argument("--name")
+    p = sub.add_parser("watch")
+    p.add_argument("--name")
+    p.add_argument("--interval", type=float, default=60.0,
+                   help="seconds between cycles (default: 60)")
+    p.add_argument("--max-cycles", type=int, default=0,
+                   help="stop after N cycles (default: 0 = no limit)")
     p = sub.add_parser("approve")
     p.add_argument("--pack", required=True)
     p.add_argument("--decision", choices=["accept", "reject"])
@@ -340,7 +445,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 _COMMANDS = {
     "init": cmd_init, "add": cmd_add, "snapshot": cmd_snapshot,
-    "check": cmd_check, "approve": cmd_approve, "halt": cmd_halt,
+    "check": cmd_check, "watch": cmd_watch, "approve": cmd_approve,
+    "halt": cmd_halt,
     "resume": cmd_resume, "verify": cmd_verify, "export": cmd_export,
     "audit": cmd_audit, "status": cmd_status, "demo": cmd_demo,
 }

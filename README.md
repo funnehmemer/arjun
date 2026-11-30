@@ -6,11 +6,11 @@ Arjun is an always-on consumer-protection agent that watches the agreements, per
 
 One full loop, end to end:
 
-1. **Watch** — Arjun fetches the terms/privacy pages you point it at (URL or local file).
+1. **Watch** — Arjun fetches the terms/privacy pages you point it at (URL or local file). One-shot with `check`, or always-on with `watch`: it polls every target on an interval, establishes any missing baseline on its first cycle, and stays quiet while nothing changes.
 2. **Detect** — each page is snapshotted under its SHA-256 fingerprint; a later fetch whose fingerprint differs is a change, shown as a diff.
 3. **Check** — the change's *added* lines are checked against **your own rules** (`rules.json`: what you said you would never accept) — and its *removed* lines too, so a protection that quietly disappears fires the same rules, labelled `removed:`. Deterministic, rules-only — the default mode needs **no API key and no model**, and always gives the same verdict for the same input.
 4. **Approve** — nothing is accepted or acted on without an explicit decision. A detected change becomes a pending evidence pack; the loop stops there until a human accepts or rejects it.
-5. **Store** — decided packs are sealed into an evidence vault and appended to a **SHA-256 hash chain** (each entry commits to its pack and to the previous entry's hash). `verify` recomputes the whole chain; tampering with any sealed pack breaks verification at that exact entry.
+5. **Store** — decided packs are sealed into an evidence vault and appended to a **SHA-256 hash chain** (each entry commits to its pack and to the previous entry's hash). `verify` recomputes the whole chain *and* re-hashes the snapshot files each sealed pack references; tampering with a sealed pack — or with a stored snapshot — breaks verification at that exact entry.
 
 ### Safety built in, not bolted on
 
@@ -39,11 +39,14 @@ python3 -m arjun --home ~/arjun-home add --name examplecloud --source https://ex
 python3 -m arjun --home ~/arjun-home snapshot          # accept baselines
 # ... later, after the page changes ...
 python3 -m arjun --home ~/arjun-home check             # exit 2 = change, pack pending
+python3 -m arjun --home ~/arjun-home watch --interval 60   # or poll continuously
 python3 -m arjun --home ~/arjun-home approve --pack <id>   # prompts: accept/reject
-python3 -m arjun --home ~/arjun-home verify            # hash chain check
+python3 -m arjun --home ~/arjun-home verify            # hash chain + snapshot check
 python3 -m arjun --home ~/arjun-home halt              # kill switch
 python3 -m arjun --home ~/arjun-home status            # targets, packs, chain, cost
 ```
+
+To see the sentinel work live, a judge can run `watch --interval 5` against a local copy of the demo page, edit the page, and watch the next cycle produce a pending BLOCK pack — then stop the watch from another terminal with `halt` (exit 3) or with Ctrl-C. Watch never auto-approves: packs it creates wait for the same human decision as `check` packs.
 
 Edit `rules.json` in the home directory to make the rules yours: each rule is a literal substring (or `re:`-prefixed regex), a severity (`block`/`warn`), and a plain-language message.
 
@@ -66,7 +69,9 @@ arjun/
   trappack.py    Trap Pack adapter interface (stub — see below)
   demo.py        one-command end-to-end demo / smoke test
 demo/pages/      bundled sample corpus: terms v1 and the changed v2
-tests/           committed evidence tests: mid-flight kill (drip + stall), vault tamper
+tests/           committed evidence tests: mid-flight kill (drip + stall), vault tamper,
+                 removed-lines verdict, approve-under-halt, verify robustness,
+                 fetch guards + deadline, watch mode, verify snapshot re-hash
 ```
 
 ## Roadmap skills
