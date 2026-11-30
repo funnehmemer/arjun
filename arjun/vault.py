@@ -22,6 +22,10 @@ from datetime import datetime, timezone
 GENESIS = "0" * 64
 
 
+class VaultError(Exception):
+    """A pack or chain file is corrupt — a clean error, never a crash."""
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -48,27 +52,33 @@ def create_pack(pending_dir: str, pack: dict) -> str:
 
 
 def load_pack(directory: str, pack_id: str):
+    """Load a pack file. Returns None when the file does not exist.
+
+    Raises VaultError when the file exists but is not a valid JSON
+    object — callers on the verify/seal/export paths turn that into a
+    BROKEN report or a clean ``ERROR:`` line, never a traceback.
+    """
     path = os.path.join(directory, pack_id + ".json")
     if not os.path.exists(path):
         return None
-    with open(path, encoding="utf-8") as fh:
-        return json.load(fh)
-
-
-def _read_chain(chain_path: str):
-    entries = []
-    if os.path.exists(chain_path):
-        with open(chain_path, encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if line:
-                    entries.append(json.loads(line))
-    return entries
+    try:
+        with open(path, encoding="utf-8") as fh:
+            pack = json.load(fh)
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise VaultError("pack file %s is not valid JSON (%s)"
+                         % (path, exc))
+    if not isinstance(pack, dict):
+        raise VaultError("pack file %s is not a JSON object" % path)
+    return pack
 
 
 def seal_pack(paths: dict, pack: dict, decision: str, decided_by: str) -> dict:
     """Move a pending pack into the vault and append its chain entry."""
-    entries = _read_chain(paths["chain"])
+    entries, problems = _read_chain_lenient(paths["chain"])
+    if problems:
+        raise VaultError(
+            "refusing to seal — chain file %s is corrupt: %s"
+            % (paths["chain"], "; ".join(problems)))
     prev_hash = entries[-1]["entry_hash"] if entries else GENESIS
     sealed = dict(pack)
     sealed["status"] = "accepted" if decision == "accept" else "rejected"
@@ -152,7 +162,11 @@ def verify_chain(paths: dict):
     entries, problems = _read_chain_lenient(paths["chain"])
     prev_hash = GENESIS
     for entry in entries:
-        pack = load_pack(paths["vault"], entry["pack_id"])
+        try:
+            pack = load_pack(paths["vault"], entry["pack_id"])
+        except VaultError as exc:
+            problems.append("seq %s: %s" % (entry["seq"], exc))
+            continue
         if pack is None:
             problems.append("seq %s: pack %s missing from vault"
                             % (entry["seq"], entry["pack_id"]))

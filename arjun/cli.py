@@ -37,7 +37,8 @@ from .rules import check_rules, summarize
 from .snapshot import (fingerprint, get_baseline, load_snapshot,
                        save_snapshot, set_baseline)
 from .trappack import get_adapter
-from .vault import create_pack, load_pack, seal_pack, verify_chain
+from .vault import (VaultError, create_pack, load_pack, seal_pack,
+                    verify_chain)
 
 COST_LINE = "running cost: $0.00 (local, rules-only mode)"
 
@@ -179,7 +180,11 @@ def cmd_approve(args) -> int:
         _audit(args).record("run_halted", where="approve")
         print("HALTED: %s" % exc)
         return 3
-    pack = load_pack(paths["pending"], args.pack)
+    try:
+        pack = load_pack(paths["pending"], args.pack)
+    except VaultError as exc:
+        print("ERROR: %s" % exc)
+        return 1
     if pack is None:
         print("no pending pack %s" % args.pack)
         return 1
@@ -189,7 +194,20 @@ def cmd_approve(args) -> int:
               % (pack["pack_id"], pack["target"], pack["overall_verdict"]))
         answer = input("approve this change? [accept/reject]: ").strip()
         decision = answer if answer in ("accept", "reject") else "reject"
-    entry = seal_pack(paths, pack, decision, args.by or "operator")
+    # Re-check the kill switch immediately before sealing: a halt that
+    # landed while the operator sat at the confirmation prompt must
+    # still block the seal.
+    try:
+        check_halt(args.home, "approve")
+    except Halted as exc:
+        _audit(args).record("run_halted", where="approve")
+        print("HALTED: %s" % exc)
+        return 3
+    try:
+        entry = seal_pack(paths, pack, decision, args.by or "operator")
+    except VaultError as exc:
+        print("ERROR: %s" % exc)
+        return 1
     _audit(args).record("approval", pack=pack["pack_id"],
                         decision=decision, by=args.by or "operator",
                         chain_seq=entry["seq"])
@@ -234,8 +252,12 @@ def cmd_verify(args) -> int:
 
 def cmd_export(args) -> int:
     paths = _paths(args)
-    pack = (load_pack(paths["vault"], args.pack)
-            or load_pack(paths["pending"], args.pack))
+    try:
+        pack = (load_pack(paths["vault"], args.pack)
+                or load_pack(paths["pending"], args.pack))
+    except VaultError as exc:
+        print("ERROR: %s" % exc)
+        return 1
     if pack is None:
         print("no pack %s" % args.pack)
         return 1

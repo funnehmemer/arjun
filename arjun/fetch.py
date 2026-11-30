@@ -19,12 +19,19 @@ Basic fetch guards (SSRF / resource limits):
   committed kill-switch test sets ``ARJUN_ALLOW_PRIVATE=1`` to use its
   loopback test fixture; default runs refuse.)
 * Responses are capped at ``MAX_BYTES``; more than that is an error.
+  The cap applies to local file reads too, not just HTTP bodies.
 * Redirects are capped at ``MAX_REDIRECTS``, and every redirect target
   passes the same IP guard.
+* A fetch has an overall wall-clock deadline, ``MAX_FETCH_SECONDS``:
+  a server that keeps the connection alive with an endless trickle of
+  timeouts or bytes — without ever tripping the size cap — is aborted
+  with a FetchError once the deadline passes, whether or not the kill
+  switch is ever engaged.
 """
 import ipaddress
 import os
 import socket
+import time
 import urllib.parse
 import urllib.request
 
@@ -34,6 +41,7 @@ CHUNK = 8192
 POLL_TIMEOUT = 1.0            # seconds per socket read attempt
 MAX_BYTES = 5 * 1024 * 1024   # 5 MiB response cap
 MAX_REDIRECTS = 5
+MAX_FETCH_SECONDS = 60.0      # overall wall-clock deadline per fetch
 
 
 class FetchError(Exception):
@@ -92,22 +100,42 @@ class _GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
                                         newurl)
 
 
-def _read_http(resp, home: str, where: str) -> bytes:
+def _check_deadline(deadline: float, where: str) -> None:
+    if time.monotonic() > deadline:
+        raise FetchError(
+            "refusing %s — fetch exceeded the overall deadline of "
+            "%g s (MAX_FETCH_SECONDS)" % (where, MAX_FETCH_SECONDS))
+
+
+def _read_http(resp, home: str, where: str, deadline: float) -> bytes:
     """Read an HTTP body one receive at a time, polling HALT on stalls.
 
     ``read1`` returns after at most one socket receive, and the socket
     timeout is POLL_TIMEOUT, so a server that sends a partial chunk and
     then stalls wakes this loop about once a second instead of trapping
-    it inside a blocking read.
+    it inside a blocking read. Every wake also checks the overall
+    fetch deadline, so an endless trickle aborts even if HALT is never
+    engaged.
     """
     chunks = []
     total = 0
     while True:
         check_halt(home, where)
+        _check_deadline(deadline, where)
         try:
             data = resp.read1(CHUNK)
         except (socket.timeout, TimeoutError):
             continue  # stalled or slow server: loop back, poll HALT
+        except OSError as exc:
+            # After a timeout the socket's file object may refuse
+            # further reads with "cannot read from timed out object"
+            # instead of raising socket.timeout again. That is the
+            # same stall: wait a beat and loop back to the HALT /
+            # deadline checks rather than crashing the fetch.
+            if "timed out" not in str(exc):
+                raise
+            time.sleep(0.25)
+            continue
         if not data:
             break
         chunks.append(data)
@@ -118,14 +146,20 @@ def _read_http(resp, home: str, where: str) -> bytes:
     return b"".join(chunks)
 
 
-def _read_stream(stream, home: str, where: str) -> bytes:
+def _read_stream(stream, home: str, where: str, deadline: float) -> bytes:
     chunks = []
+    total = 0
     while True:
         check_halt(home, where)
+        _check_deadline(deadline, where)
         data = stream.read(CHUNK)
         if not data:
             break
         chunks.append(data)
+        total += len(data)
+        if total > MAX_BYTES:
+            raise FetchError("refusing %s — response exceeds %d bytes"
+                             % (where, MAX_BYTES))
     return b"".join(chunks)
 
 
@@ -135,15 +169,16 @@ def fetch(source: str, home: str) -> str:
     Raises Halted (kill switch) or FetchError (guard refusal / limit).
     """
     check_halt(home, "fetch of %s" % source)
+    deadline = time.monotonic() + MAX_FETCH_SECONDS
     if source.startswith(("http://", "https://")):
         _guard_url(source)
         req = urllib.request.Request(
             source, headers={"User-Agent": "Arjun-Sentinel/0.1"})
         opener = urllib.request.build_opener(_GuardedRedirectHandler())
         with opener.open(req, timeout=POLL_TIMEOUT) as resp:
-            raw = _read_http(resp, home, "fetch of %s" % source)
+            raw = _read_http(resp, home, "fetch of %s" % source, deadline)
     else:
         path = source if os.path.isabs(source) else os.path.abspath(source)
         with open(path, "rb") as fh:
-            raw = _read_stream(fh, home, "fetch of %s" % source)
+            raw = _read_stream(fh, home, "fetch of %s" % source, deadline)
     return raw.decode("utf-8", errors="replace")
