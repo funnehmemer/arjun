@@ -1,14 +1,41 @@
-# Arjun — Agentware manifest (placeholder, gate A13)
-# Minimal manifest for the Agentware submission; fields will grow as the
-# build lands inside the 27-30 Nov 2026 window.
+# Arjun — Agentware manifest (gate A13)
+# Updated as the build lands inside the 27 Nov – 1 Dec 2026 window.
 
 [agent]
 name = "arjun"
 description = "Always-on consumer-protection agent: T&C Change Sentinel with a judge-operable kill switch and hash-chained evidence packs."
+version = "0.1.0"
+language = "python3"
+dependencies = "stdlib-only"
 
 [entry]
 skill = "tc-change-sentinel"
+command = "python3 -m arjun demo"
+cli = "python3 -m arjun [--home DIR] <command>"
+
+[skills.active]
+tc-change-sentinel = "Watch terms/privacy pages, detect changes (SHA-256 + diff), check them against user rules, gate on approval, seal evidence packs in a SHA-256 hash chain."
+
+[skills.roadmap]
+session-permission-auditor = "Reviews active sessions and granted permissions."
+loan-app-legitimacy-checker = "Checks lending apps against regulator registers (RBI / OJK)."
+pre-signup-dossier = "Pre-flight report on a service before signup."
+evidence-vault-regulator-pack = "Long-term evidence storage, regulator-ready export bundles."
+promise-ledger = "Tracks company promises and flags drift."
 
 [safety]
 kill_switch = true
+kill_switch_modes = ["cli-command", "halt-file", "telegram-hook-optional-off-by-default"]
 evidence_hash_chain = "sha256"
+approval_gate = true
+input_firewall = "fetched content is untrusted data; embedded instructions are flagged, never followed"
+output_gate = "pii-scrubbed-exports"
+audit_trail = "append-only-jsonl"
+
+[model]
+default = "none — deterministic rules-only mode, no API key, $0 running cost"
+optional_hook = "local model (e.g. Ollama), config-gated, off by default"
+
+[trappack]
+status = "adapter-interface-stub-only"
+note = "Trap Pack not yet delivered (receipt unconfirmed); core loop makes no assumptions about its contents."
