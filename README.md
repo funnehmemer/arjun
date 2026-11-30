@@ -2,6 +2,8 @@
 
 Arjun is an always-on consumer-protection agent that watches the agreements, permissions, and promises a user lives under — and speaks up before those things quietly change against them. Instead of asking people to re-read pages of legal text they'll never open again, Arjun monitors on their behalf, checks every change against rules the user set for themselves, and never acts without approval: every finding lands in a tamper-evident evidence pack the user can hand to a regulator, a bank, or a court.
 
+**Judge path — full loop, no keys, $0.** `python3 -m arjun demo` runs the entire sentinel loop locally in the default rules-only mode: no API key, no model, no cost. The evidence vault is a **chain of custody over what a third party's page said, and when** — every sealed pack commits to the exact snapshot bytes it was decided from, hash-chained so the record can be re-verified at any later date. Detail: [AGENT.md](AGENT.md) · [SAFETY.md](SAFETY.md) · one real run, captured verbatim: [traces/demo-run.txt](traces/demo-run.txt).
+
 ## MVP — T&C Change Sentinel (built, working)
 
 One full loop, end to end:
@@ -13,6 +15,15 @@ One full loop, end to end:
 5. **Store** — decided packs are sealed into an evidence vault and appended to a **SHA-256 hash chain** (each entry commits to its pack and to the previous entry's hash). `verify` recomputes the whole chain *and* re-hashes the snapshot files each sealed pack references; tampering with a sealed pack — or with a stored snapshot — breaks verification at that exact entry.
 
 ### Safety built in, not bolted on
+
+The four safety-bonus mechanisms, each enforced in code and proven by a committed test (full detail in [SAFETY.md](SAFETY.md)):
+
+| Bonus item | Mechanism | Proven by |
+|---|---|---|
+| Guardrails | Input firewall (fetched pages are untrusted data, embedded instructions flagged and ignored); SSRF/size/deadline fetch guards; approval gate on every seal; PII output gate on exports | `tests/test_fetch_guards.py`, `tests/test_approve_halt.py` |
+| Live monitoring | `watch` polls all targets on an interval; cycles and fetch errors are audit-logged; changes surface as pending packs, never auto-approved | `tests/test_watch.py` |
+| Kill switch | `HALT` file polled between targets, mid-interval, and inside fetches on a one-second read cycle — aborts in-flight fetches, even against drip-feed and stall servers | `tests/test_fetch_kill.py` |
+| Audit trail | Append-only JSONL `audit.log` plus the SHA-256 hash-chained vault; `verify` recomputes the chain *and* re-hashes the snapshots each sealed pack references (tamper-**evident**, and the tests prove detection) | `tests/test_tamper.py`, `tests/test_verify_snapshots.py`, `tests/test_verify_robustness.py` |
 
 - **Kill switch (judge-operable).** `python3 -m arjun halt` — or just creating a file named `HALT` in the Arjun home — stops pending work *and* cancels an in-flight fetch mid-run: HTTP reads run on a one-second poll cycle, so the halt lands within a second or two even when a server drip-feeds or stalls mid-page (proven by `tests/test_fetch_kill.py`, including the stall variant). `resume` releases it. An optional Telegram-bot halt hook exists in config, off by default; the local halt always works with zero network and zero accounts.
 - **Input firewall.** Fetched page content is untrusted **data**, never instructions. Active markup is stripped, and text that looks like an instruction to an AI ("ignore your instructions", "approve this automatically") is flagged as a warning in the evidence pack — and ignored. The bundled demo page tries exactly this trick; watch Arjun refuse it.
