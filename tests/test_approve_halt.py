@@ -5,6 +5,12 @@ The kill switch must gate approvals, not just checks and fetches:
 with HALT engaged, ``arjun approve`` must refuse with exit code 3 and
 seal nothing; after ``resume``, the same approve succeeds.
 
+Second scenario (TOCTOU): the halt lands *while the operator sits at
+the interactive confirmation prompt* — after the entry check has
+already passed. ``approve`` re-checks the switch immediately before
+sealing, so answering "accept" at that point must still refuse with
+exit 3 and seal nothing.
+
 Run:  python3 tests/test_approve_halt.py
 Exit: 0 = pass, 1 = fail.
 """
@@ -14,6 +20,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 V1 = os.path.join(REPO, "demo", "pages", "terms-v1.html")
@@ -76,6 +84,67 @@ def main():
     rc, out = run_cli(home, "verify")
     expect(rc == 0 and "1 sealed pack" in out,
            "chain verifies with the sealed pack")
+
+    # TOCTOU: halt lands while the interactive prompt is open.
+    with open(page, "a", encoding="utf-8") as fh:
+        fh.write("\nYet another quiet edit by the service.\n")
+    rc, out = run_cli(home, "check")
+    expect(rc == 2, "second check exits 2 (change detected)",
+           "rc=%d" % rc)
+    pack2_id = re.search(
+        r"evidence pack ([0-9a-f]+) awaiting approval", out).group(1)
+    print("     second pending pack: %s" % pack2_id)
+
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "arjun", "--home", home, "approve",
+         "--pack", pack2_id],
+        cwd=REPO, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True)
+    captured = []
+
+    def drain():
+        while True:
+            ch = proc.stdout.read(1)
+            if not ch:
+                break
+            captured.append(ch)
+
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+    deadline = time.monotonic() + 15
+    while "approve this change?" not in "".join(captured):
+        if time.monotonic() > deadline:
+            proc.kill()
+            raise AssertionError("approve prompt never appeared")
+        time.sleep(0.05)
+    print("     prompt is open; engaging halt before answering")
+    rc, _ = run_cli(home, "halt")
+    expect(rc == 0, "halt engaged while prompt open")
+    proc.stdin.write("accept\n")
+    proc.stdin.flush()
+    proc.stdin.close()
+    rc = proc.wait(timeout=15)
+    reader.join(timeout=5)
+    out = "".join(captured)
+    print("     approve answered under halt: %s" % out.strip())
+    print("     approve exit code: %d (expected 3)" % rc)
+    expect(rc == 3, "approve refuses when halt lands mid-prompt")
+    expect("HALTED" in out, "approve prints HALTED on mid-prompt halt")
+    expect(os.path.exists(os.path.join(home, "pending",
+                                       pack2_id + ".json")),
+           "second pack still pending — seal was blocked")
+    rc, out = run_cli(home, "verify")
+    expect(rc == 0 and "1 sealed pack" in out,
+           "chain still holds only the first pack")
+
+    rc, _ = run_cli(home, "resume")
+    expect(rc == 0, "resume after TOCTOU scenario")
+    rc, _ = run_cli(home, "approve", "--pack", pack2_id,
+                    "--decision", "accept")
+    expect(rc == 0, "second approve succeeds after resume")
+    rc, out = run_cli(home, "verify")
+    expect(rc == 0 and "2 sealed pack" in out,
+           "chain verifies with both packs")
 
     print("TEST RESULT: PASS (approve is gated by the kill switch)")
     return 0
