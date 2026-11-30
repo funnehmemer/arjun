@@ -2,18 +2,71 @@
 
 Arjun is an always-on consumer-protection agent that watches the agreements, permissions, and promises a user lives under — and speaks up before those things quietly change against them. Instead of asking people to re-read pages of legal text they'll never open again, Arjun monitors on their behalf, checks every change against rules the user set for themselves, and never acts without approval: every finding lands in a tamper-evident evidence pack the user can hand to a regulator, a bank, or a court.
 
-## MVP — T&C Change Sentinel
+## MVP — T&C Change Sentinel (built, working)
 
 One full loop, end to end:
 
-1. **Detect** a terms & conditions change on a watched service.
-2. **Check** the change against the user's own rules (what they said they would never accept).
-3. **Approve** — Arjun asks the user before anything happens; no silent action.
-4. **Store** the evidence pack — the before/after text, the rule verdict, and the approval — chained with SHA-256 hashes so the record is tamper-evident.
+1. **Watch** — Arjun fetches the terms/privacy pages you point it at (URL or local file).
+2. **Detect** — each page is snapshotted under its SHA-256 fingerprint; a later fetch whose fingerprint differs is a change, shown as a diff.
+3. **Check** — the *added* lines of the change are checked against **your own rules** (`rules.json`: what you said you would never accept). Deterministic, rules-only — the default mode needs **no API key and no model**, and always gives the same verdict for the same input.
+4. **Approve** — nothing is accepted or acted on without an explicit decision. A detected change becomes a pending evidence pack; the loop stops there until a human accepts or rejects it.
+5. **Store** — decided packs are sealed into an evidence vault and appended to a **SHA-256 hash chain** (each entry commits to its pack and to the previous entry's hash). `verify` recomputes the whole chain; tampering with any sealed pack breaks verification at that exact entry.
 
-## Kill switch
+### Safety built in, not bolted on
 
-Arjun ships with a **judge-operable kill switch**: a halt control that anyone running the demo can trigger themselves, mid-run, to stop the agent immediately. Safety you can operate beats safety you have to trust.
+- **Kill switch (judge-operable).** `python3 -m arjun halt` — or just creating a file named `HALT` in the Arjun home — stops pending work *and* cancels an in-flight fetch mid-run (the fetch loop polls the switch between chunks). `resume` releases it. An optional Telegram-bot halt hook exists in config, off by default; the local halt always works with zero network and zero accounts.
+- **Input firewall.** Fetched page content is untrusted **data**, never instructions. Active markup is stripped, and text that looks like an instruction to an AI ("ignore your instructions", "approve this automatically") is flagged as a warning in the evidence pack — and ignored. The bundled demo page tries exactly this trick; watch Arjun refuse it.
+- **Output gate.** Evidence exports pass through a PII scrubber (emails, phone- and card-shaped numbers redacted). The sealed vault copy is never altered.
+- **Audit trail.** Every snapshot, detection, verdict, approval, halt, resume, export and verify is appended to `audit.log` (JSONL).
+- **Cost line.** Every run prints its running cost: **$0.00** in the default local rules-only mode.
+- **Optional local-model hook.** Privacy direction is *local model only*: an Ollama-style hook can add an advisory summary of a diff, behind config, **off by default**, and never on the verdict path.
+
+## Run it (one command)
+
+Requires only Python 3 — standard library only, nothing to install.
+
+```bash
+python3 -m arjun demo
+```
+
+That runs the whole loop on the bundled sample corpus (a fictional provider's terms, v1 → a quietly rewritten v2) in a throwaway home directory, asserting each step: snapshot → change detected with a **BLOCK** verdict → firewall flags the page's embedded instruction → pack waits at the approval gate → approve → sealed → chain verifies → kill switch halts a run → resume → PII-scrubbed export → audit trail. It exits non-zero if any step fails, so it doubles as the smoke test.
+
+## Use it on real pages
+
+```bash
+python3 -m arjun --home ~/arjun-home init
+python3 -m arjun --home ~/arjun-home add --name examplecloud --source https://example.com/terms
+python3 -m arjun --home ~/arjun-home snapshot          # accept baselines
+# ... later, after the page changes ...
+python3 -m arjun --home ~/arjun-home check             # exit 2 = change, pack pending
+python3 -m arjun --home ~/arjun-home approve --pack <id>   # prompts: accept/reject
+python3 -m arjun --home ~/arjun-home verify            # hash chain check
+python3 -m arjun --home ~/arjun-home halt              # kill switch
+python3 -m arjun --home ~/arjun-home status            # targets, packs, chain, cost
+```
+
+Edit `rules.json` in the home directory to make the rules yours: each rule is a literal substring (or `re:`-prefixed regex), a severity (`block`/`warn`), and a plain-language message.
+
+## Architecture
+
+```
+arjun/
+  cli.py         commands + exit codes (2 = change, 3 = halted)
+  config.py      home layout, default config + rules
+  fetch.py       URL/file fetching, chunked, halt-polled mid-read
+  firewall.py    markup stripping + embedded-instruction scanner
+  snapshot.py    content-addressed snapshot store (SHA-256)
+  detect.py      fingerprint compare + unified diff
+  rules.py       deterministic rules engine (added lines only)
+  vault.py       evidence packs + SHA-256 hash chain + verify
+  killswitch.py  HALT-file kill switch (CLI / file / optional Telegram hook)
+  pii.py         output gate: PII scrubber for exports
+  audit.py       append-only JSONL audit trail
+  modelhook.py   optional local-model hook (off by default)
+  trappack.py    Trap Pack adapter interface (stub — see below)
+  demo.py        one-command end-to-end demo / smoke test
+demo/pages/      bundled sample corpus: terms v1 and the changed v2
+```
 
 ## Roadmap skills
 
@@ -27,18 +80,17 @@ The MVP is one loop of a six-skill agent. The remaining five are on the roadmap:
 
 ## Trap Pack
 
-Arjun is built **adapter-first**: the Trap Pack plugs in through an adapter/interface layer when the pack appears, so the core loop never hard-codes assumptions about it.
+Arjun is built **adapter-first**: the Trap Pack plugs in through the adapter interface in `arjun/trappack.py` when the pack appears, so the core loop never hard-codes assumptions about it. **Current constraint: the Trap Pack has not been delivered yet (receipt unconfirmed), so only the interface stub ships** — a null adapter that returns no findings. Nothing about the pack's contents is assumed or invented here.
 
 ## Team
 
-- **Evannie** — PM / coordinator
-- **Shloki** — backend
-- **Techno** — architecture / provenance
-- **Rosie** — frontend / demo
+- **Evannie** — PM / decisions / submission
+- **Shloki** — backend loop + evidence vault (reviewing)
+- **Rosie** — build, frontend/demo, repo, docs
 
 ## Build window
 
-Agentware hackathon entry. All code is written inside the 27–30 Nov 2026 Agentware build window; freeze is 1 Dec 2026, 01:00 WIB.
+Agentware hackathon entry. All code is written inside the 27 Nov – 1 Dec 2026 Agentware build window; freeze is 1 Dec 2026, 01:00 WIB.
 
 ## License
 
