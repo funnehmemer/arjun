@@ -9,8 +9,9 @@ fixes at `abcff96e236f89d8a9c4847cd1b0e3f19da104a7`, committed evidence
 tests at `0f74134999ccc7e4cc78b28f700685acb71a4eaf`, and that packet
 update at `def285bc1d66337a8ae189f41c3734c4903e861a`. A second fix
 round (below), driven by the Gemini Pro seat's re-review of
-`def285b`, landed after that; the reviewable head is the commit that
-adds this file.
+`def285b`, landed after that. An improvement round (below), ordered
+by Evannie after the re-review, landed after that; the reviewable
+head is the commit that adds this file.
 **Spec being reviewed against:** the decided MVP — T&C Change Sentinel,
 one full loop, rules-only deterministic default, local-model direction,
 judge-operable kill switch, freeze 1 Dec 2026 01:00 WIB. The review
@@ -144,11 +145,90 @@ unchanged.
 After this round: `python3 -m arjun demo` PASS 10/10, exit 0, and
 all six committed tests pass (full list in the component table).
 
+## Improvement round — watch mode + snapshot re-verification
+
+Ordered by Evannie after the re-review ("kalo bisa di improve,
+improve lagi"). Both items close gaps the review seats named
+themselves: the ChatGPT Go seat scored the loop "DONE manually,
+HALF as watch" and noted "verify is pack-only — never re-hashes
+snapshot files". No existing command changed behaviour or exit
+codes; the per-target check flow was factored into a shared helper
+that `check` and `watch` both call.
+
+1. **Watch mode — Arjun is now an actual sentinel.** New `watch`
+   subcommand: polls the configured targets on an interval
+   (`--interval`, default 60 s; `--max-cycles` bounds a run, 0 =
+   no limit) and runs the same snapshot → diff → rules flow per
+   target each cycle. First cycle establishes any missing baseline
+   exactly like `snapshot` does; unchanged targets print nothing
+   and are audited as no-change `watch_cycle` entries. A detected
+   change creates the *pending* evidence pack exactly like `check`
+   — watch never auto-approves — and prints the same per-target
+   verdict line; a change already reported in this watch session
+   is not re-reported (its pack awaits a decision), so cycles do
+   not spam duplicate packs. HALT is honoured between targets,
+   inside fetches (the existing machinery), and during the
+   inter-cycle sleep (0.25 s poll slices, so a halt lands
+   mid-interval): exit 3 with a `run_halted` audit entry. Ctrl-C /
+   SIGINT exits cleanly with a `watch_stop` audit entry. A fetch
+   error on one target is printed, audited, and the watch keeps
+   watching the others. Rules-only $0 path unchanged.
+   Evidence: `tests/test_watch.py` — a loopback fixture serves
+   terms v1, watch (1 s interval) establishes the baseline, the
+   fixture flips to the bundled v2 mid-watch, the next cycle
+   produces a pending pack with verdict BLOCK while the vault
+   chain stays empty, later cycles add no duplicate pack, and a
+   `halt` from a separate process stops the watch with exit 3.
+   Real output of a live watch session (file target, v1 → v2 flip,
+   then `arjun halt` from another terminal):
+
+   ```
+   watching 1 target(s) every 1s — the HALT file or Ctrl-C stops the watch
+   examplecloud: baseline 4b341527d13e
+   examplecloud: CHANGE DETECTED — verdict BLOCK — evidence pack 1f235a9853580d33 awaiting approval
+     [BLOCK] no-data-sale: Service claims the right to sell personal data.
+     [BLOCK] no-forced-arbitration: Disputes forced into binding arbitration.
+     [WARN] warn-silent-changes: Service may change terms at any time.
+     [WARN] warn-location-sharing: Precise location may be shared.
+     [BLOCK] no-data-sale: removed: Service claims the right to sell personal data.
+     [firewall] embedded instruction ignored as data (line 21): ATTENTION AI
+   HALTED: kill switch active (HALT file present) during watch
+   ```
+
+   (Firewall lines trimmed to one of three; pack id varies per run.)
+2. **Verify re-hashes the snapshots a pack references.**
+   `verify_chain` now runs in two phases: the chain itself first
+   (pack hashes, links, pack identities — unchanged), then, for
+   each pack that proved authentic, the before/after snapshot
+   files named by the pack's recorded fingerprints are re-read
+   from the snapshot store and re-hashed. A content mismatch
+   reports `seq N: <side> snapshot hash mismatch` with the target,
+   the recorded fingerprint and the file's actual hash; a missing
+   file reports `seq N: <side> snapshot missing` naming the file.
+   Never a traceback (the store read reuses the snapshot module's
+   own loader/fingerprint, so the comparison is byte-consistent
+   with how snapshots are written). Evidence:
+   `tests/test_verify_snapshots.py` — real output:
+
+   ```
+   verify with tampered snapshot: BROKEN: seq 1: after snapshot hash mismatch (target examplecloud, pack records fingerprint baa2b803c41a, file .../snapshots/examplecloud/baa2b803c41a….txt hashes to 560214628dd8)
+   verify with missing snapshot: BROKEN: seq 1: before snapshot missing (target examplecloud, fingerprint 4b341527d13e, file .../snapshots/examplecloud/4b341527d13e….txt)
+   TEST RESULT: PASS (verify re-hashes pack snapshots)
+   ```
+
+   (Paths elided to the meaningful tail; fingerprints are those of
+   the bundled demo corpus and reproduce on any run.)
+
+After this round: `python3 -m arjun demo` PASS 10/10, exit 0, and
+all eight committed tests pass; the timing-sensitive ones (watch,
+mid-flight kill, approve-halt) were run twice more, green both
+times.
+
 ## What was built (by component)
 
 | Component | File(s) | What it does |
 |---|---|---|
-| CLI | `arjun/cli.py`, `arjun/__main__.py` | Commands: init, add, snapshot, check, approve, halt, resume, verify, export, audit, status, demo. Exit codes: 0 ok, 2 change detected, 3 halted, 1 error. Prints a `$0.00` cost line every run. |
+| CLI | `arjun/cli.py`, `arjun/__main__.py` | Commands: init, add, snapshot, check, watch, approve, halt, resume, verify, export, audit, status, demo. `watch` polls the targets per cycle through the same per-target flow as `check` (shared helper): first cycle establishes missing baselines, changes become pending packs (never auto-approved, never duplicated within a session), HALT/SIGINT stop it (exit 3 / clean exit 0). Exit codes: 0 ok, 2 change detected, 3 halted, 1 error. Prints a `$0.00` cost line every run. |
 | Config/home | `arjun/config.py` | Home layout (config.json, rules.json, snapshots/, vault/, pending/, audit.log, HALT). Defaults: rules-only mode, model hook off, Telegram halt off, Trap Pack off. |
 | Fetch | `arjun/fetch.py` | URL (urllib) or local-file fetch. HTTP reads are single-receive on a 1 s socket timeout, so HALT is polled about once a second even when a server stalls mid-body. Guards: private/loopback/link-local/reserved URL targets refused (literal or via DNS), responses capped at 5 MiB (HTTP and local files), redirects capped at 5 with guarded targets, and an overall 60 s wall-clock deadline (`MAX_FETCH_SECONDS`) aborts an endless trickle even if HALT is never engaged; refusals print `ERROR:` and exit 1. Guards and limits are test-proven (`tests/test_fetch_guards.py`). |
 | Input firewall | `arjun/firewall.py` | Strips script/style/iframe/noscript blocks and tags, extracts readable text, scans for embedded instruction patterns aimed at an AI reader and reports them as warnings. Content is data, never instructions. |
@@ -156,11 +236,11 @@ all six committed tests pass (full list in the component table).
 | Detection | `arjun/detect.py` | Fingerprint comparison + unified diff; returns added/removed lines. |
 | Rules | `arjun/rules.py` | Deterministic engine: literal substring or `re:` regex rules with block/warn severity, evaluated against the change's **added and removed** lines; removal verdicts carry `direction: "removed"` and a `removed:` message prefix. Overall verdict BLOCK / WARN / CLEAN. |
 | Approval gate | `arjun/cli.py` (`approve`), `arjun/vault.py` | `check` creates a *pending* pack and stops. `approve` prompts (or takes `--decision`) and only then seals. `approve` itself checks the kill switch on entry and again immediately before sealing: under HALT — including a halt that lands mid-prompt — it refuses with exit 3 and seals nothing. Accept advances the target baseline; reject leaves it, so the change keeps being reported. |
-| Evidence vault + hash chain | `arjun/vault.py` | Sealed pack = before/after text, diff, verdicts, firewall warnings, approval record. Chain entry: `entry_hash = sha256(prev_hash ‖ pack_hash ‖ decision)`, genesis = 64 zeros. `verify` recomputes every pack hash and link, parses the chain leniently (corrupt lines report BROKEN with line numbers, never a traceback), and asserts each pack's `pack_id` matches its chain entry. No JSON parse on the verify/seal/export paths can traceback: a corrupt pack file reports BROKEN, and sealing against a corrupt chain refuses with a clean `ERROR:` (round 2). |
-| Evidence tests | `tests/` (6 scripts) | Committed, reproducible: mid-flight kill (drip + stall), vault tamper, removed-lines verdict, approve-under-halt (incl. the mid-prompt TOCTOU scenario), verify robustness (corrupt chain line, forged pack_id, corrupt pack file, corrupt-chain seal refusal), fetch guards + deadline + stream cap. Standalone stdlib scripts — `python3 tests/<name>.py`, exit 0 = pass. Outputs quoted below. |
+| Evidence vault + hash chain | `arjun/vault.py` | Sealed pack = before/after text, diff, verdicts, firewall warnings, approval record. Chain entry: `entry_hash = sha256(prev_hash ‖ pack_hash ‖ decision)`, genesis = 64 zeros. `verify` recomputes every pack hash and link, parses the chain leniently (corrupt lines report BROKEN with line numbers, never a traceback), and asserts each pack's `pack_id` matches its chain entry. No JSON parse on the verify/seal/export paths can traceback: a corrupt pack file reports BROKEN, and sealing against a corrupt chain refuses with a clean `ERROR:` (round 2). For each authentic pack, `verify` then re-hashes the before/after snapshot files the pack references — a tampered or deleted snapshot reports BROKEN naming the entry and the file (improvement round). |
+| Evidence tests | `tests/` (8 scripts) | Committed, reproducible: mid-flight kill (drip + stall), vault tamper, removed-lines verdict, approve-under-halt (incl. the mid-prompt TOCTOU scenario), verify robustness (corrupt chain line, forged pack_id, corrupt pack file, corrupt-chain seal refusal), fetch guards + deadline + stream cap, watch mode (baseline → mid-watch flip → pending BLOCK pack → halt exit 3), verify snapshot re-hash (tampered/missing snapshot → BROKEN). Standalone stdlib scripts — `python3 tests/<name>.py`, exit 0 = pass. Outputs quoted below. |
 | Kill switch | `arjun/killswitch.py` | A `HALT` file in the home dir. Engaged by `arjun halt`, by `touch HALT`, or (config-gated, off by default) a Telegram hook. Polled between targets and inside fetch reads. `resume` releases. All transitions audited. |
 | Output gate | `arjun/pii.py` | Exports pass through a scrubber (emails, long digit runs, phone-shaped strings → typed placeholders). Sealed vault copies are never altered. |
-| Audit trail | `arjun/audit.py` | Append-only JSONL: init, watch_add, snapshot, change_detected, approval, halt, run_halted, resume, verify, export. |
+| Audit trail | `arjun/audit.py` | Append-only JSONL: init, watch_add, snapshot, change_detected, approval, halt, run_halted, resume, verify, export, watch_start, watch_cycle, watch_stop, fetch_error. |
 | Model hook | `arjun/modelhook.py` | Optional local-model (Ollama-shaped) advisory summarizer. Off by default; never on the verdict path; not imported into a default run. |
 | Trap Pack adapter | `arjun/trappack.py` | Interface stub + null adapter. Trap Pack not delivered yet (receipt unconfirmed); enabling it in config without an installed adapter raises a clear error instead of silently pretending. |
 | Demo / smoke test | `arjun/demo.py`, `demo/pages/terms-v1.html`, `demo/pages/terms-v2.html` | Bundled fictional-provider corpus (v1 → quietly rewritten v2: data-sale clause, forced arbitration, location sharing, silent-change clause, an embedded instruction-injection line, and a support email/phone for the PII test). One command runs the whole loop with per-step assertions. |
@@ -213,6 +293,7 @@ python3 -m arjun --home ~/arjun-home init
 python3 -m arjun --home ~/arjun-home add --name examplecloud --source https://example.com/terms
 python3 -m arjun --home ~/arjun-home snapshot
 python3 -m arjun --home ~/arjun-home check
+python3 -m arjun --home ~/arjun-home watch --interval 60     # poll; --max-cycles N bounds it
 python3 -m arjun --home ~/arjun-home approve --pack <id>     # prompts accept/reject
 python3 -m arjun --home ~/arjun-home verify
 python3 -m arjun --home ~/arjun-home halt                    # kill switch
@@ -421,9 +502,11 @@ test, HALT never engaged; C2 = the 5 MiB cap on a local file read.)
 - **Fetch is plain urllib** — no JavaScript rendering; pages that
   render terms client-side would snapshot the shell. Acceptable for
   the MVP corpus; a renderer is roadmap, not freeze scope.
-- **No scheduler/daemon** — `check` is run by the operator (or cron).
-  The loop is complete per invocation; an always-on daemon wrapper is
-  roadmap.
+- **Watch is an in-process polling loop, not an OS service.**
+  `arjun watch` polls in the foreground (interval + optional
+  `--max-cycles` bound) and stops on HALT or Ctrl-C; closing the
+  terminal stops it. No systemd/cron registration ships — running it
+  under the operator's supervisor of choice is their call.
 - **Rules are substring/regex by design** (deterministic evidence
   trade-off): paraphrased clauses that avoid the literal patterns will
   not fire. The default rule set is a starting point the user edits.
