@@ -29,7 +29,7 @@ import sys
 from .audit import AuditLog
 from .config import home_paths, init_home, load_json, save_json
 from .detect import diff_texts
-from .fetch import fetch
+from .fetch import FetchError, fetch
 from .firewall import process as firewall_process
 from .killswitch import Halted, check_halt, engage, is_halted, release
 from .pii import scrub_obj
@@ -95,6 +95,11 @@ def cmd_snapshot(args) -> int:
         _audit(args).record("run_halted", where="snapshot")
         print("HALTED: %s" % exc)
         return 3
+    except FetchError as exc:
+        _audit(args).record("fetch_error", where="snapshot",
+                            error=str(exc))
+        print("ERROR: %s" % exc)
+        return 1
     print(COST_LINE)
     return 0
 
@@ -123,7 +128,8 @@ def cmd_check(args) -> int:
                                    baseline["fingerprint"]) or ""
             diff, added, removed = diff_texts(before, text, name)
             save_snapshot(paths["snapshots"], name, text)
-            verdicts = check_rules(rules, added)
+            verdicts = check_rules(rules, added, "added") \
+                + check_rules(rules, removed, "removed")
             overall = summarize(verdicts)
             pack = {
                 "target": name,
@@ -156,12 +162,23 @@ def cmd_check(args) -> int:
         _audit(args).record("run_halted", where="check")
         print("HALTED: %s" % exc)
         return 3
+    except FetchError as exc:
+        _audit(args).record("fetch_error", where="check",
+                            error=str(exc))
+        print("ERROR: %s" % exc)
+        return 1
     print(COST_LINE)
     return 2 if changed else 0
 
 
 def cmd_approve(args) -> int:
     paths = _paths(args)
+    try:
+        check_halt(args.home, "approve")
+    except Halted as exc:
+        _audit(args).record("run_halted", where="approve")
+        print("HALTED: %s" % exc)
+        return 3
     pack = load_pack(paths["pending"], args.pack)
     if pack is None:
         print("no pending pack %s" % args.pack)

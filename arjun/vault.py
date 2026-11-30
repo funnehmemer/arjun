@@ -6,7 +6,8 @@ sits in ``pending/`` until a human decides. On approval (accept *or*
 reject — both are decisions worth evidencing) the pack is sealed into
 the vault and appended to the hash chain:
 
-    entry_hash = sha256(prev_hash || canonical_pack_json || decision)
+    pack_hash  = sha256(canonical JSON of the pack, excluding pack_id)
+    entry_hash = sha256(prev_hash || pack_hash || decision)
 
 Each chain entry therefore commits to the pack's exact contents and to
 every entry before it. ``arjun verify`` recomputes the whole chain and
@@ -100,10 +101,55 @@ def seal_pack(paths: dict, pack: dict, decision: str, decided_by: str) -> dict:
     return entry
 
 
+def _read_chain_lenient(chain_path: str):
+    """Parse chain entries for verification; never raises.
+
+    Returns (entries, problems). Malformed lines and entries with
+    missing or mistyped fields become problems carrying their 1-based
+    line number, so a corrupt chain file yields a BROKEN report from
+    ``arjun verify`` instead of a traceback.
+    """
+    entries, problems = [], []
+    if not os.path.exists(chain_path):
+        return entries, problems
+    required = ("seq", "pack_id", "pack_hash", "prev_hash",
+                "entry_hash", "decision")
+    text_fields = ("pack_id", "pack_hash", "prev_hash", "entry_hash",
+                   "decision")
+    with open(chain_path, encoding="utf-8") as fh:
+        for lineno, line in enumerate(fh, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                problems.append("chain line %d: malformed JSON" % lineno)
+                continue
+            if not isinstance(entry, dict):
+                problems.append("chain line %d: not a JSON object"
+                                % lineno)
+                continue
+            missing = [k for k in required if k not in entry]
+            if missing:
+                problems.append(
+                    "chain line %d: entry missing field(s) %s"
+                    % (lineno, ", ".join(missing)))
+                continue
+            mistyped = [k for k in text_fields
+                        if not isinstance(entry[k], str)]
+            if mistyped:
+                problems.append(
+                    "chain line %d: field(s) %s not string(s)"
+                    % (lineno, ", ".join(mistyped)))
+                continue
+            entries.append(entry)
+    return entries, problems
+
+
 def verify_chain(paths: dict):
     """Recompute every pack hash and chain link. Returns (ok, problems)."""
-    problems = []
-    entries = _read_chain(paths["chain"])
+    entries, problems = _read_chain_lenient(paths["chain"])
     prev_hash = GENESIS
     for entry in entries:
         pack = load_pack(paths["vault"], entry["pack_id"])
@@ -111,6 +157,11 @@ def verify_chain(paths: dict):
             problems.append("seq %s: pack %s missing from vault"
                             % (entry["seq"], entry["pack_id"]))
             continue
+        if pack.get("pack_id") != entry["pack_id"]:
+            problems.append(
+                "seq %s: pack_id mismatch (chain names %s, pack file "
+                "contains %s)"
+                % (entry["seq"], entry["pack_id"], pack.get("pack_id")))
         body = {k: v for k, v in pack.items() if k != "pack_id"}
         ph = pack_hash(body)
         if ph != entry["pack_hash"]:

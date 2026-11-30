@@ -8,13 +8,13 @@ One full loop, end to end:
 
 1. **Watch** — Arjun fetches the terms/privacy pages you point it at (URL or local file).
 2. **Detect** — each page is snapshotted under its SHA-256 fingerprint; a later fetch whose fingerprint differs is a change, shown as a diff.
-3. **Check** — the *added* lines of the change are checked against **your own rules** (`rules.json`: what you said you would never accept). Deterministic, rules-only — the default mode needs **no API key and no model**, and always gives the same verdict for the same input.
+3. **Check** — the change's *added* lines are checked against **your own rules** (`rules.json`: what you said you would never accept) — and its *removed* lines too, so a protection that quietly disappears fires the same rules, labelled `removed:`. Deterministic, rules-only — the default mode needs **no API key and no model**, and always gives the same verdict for the same input.
 4. **Approve** — nothing is accepted or acted on without an explicit decision. A detected change becomes a pending evidence pack; the loop stops there until a human accepts or rejects it.
 5. **Store** — decided packs are sealed into an evidence vault and appended to a **SHA-256 hash chain** (each entry commits to its pack and to the previous entry's hash). `verify` recomputes the whole chain; tampering with any sealed pack breaks verification at that exact entry.
 
 ### Safety built in, not bolted on
 
-- **Kill switch (judge-operable).** `python3 -m arjun halt` — or just creating a file named `HALT` in the Arjun home — stops pending work *and* cancels an in-flight fetch mid-run (the fetch loop polls the switch between chunks). `resume` releases it. An optional Telegram-bot halt hook exists in config, off by default; the local halt always works with zero network and zero accounts.
+- **Kill switch (judge-operable).** `python3 -m arjun halt` — or just creating a file named `HALT` in the Arjun home — stops pending work *and* cancels an in-flight fetch mid-run: HTTP reads run on a one-second poll cycle, so the halt lands within a second or two even when a server drip-feeds or stalls mid-page (proven by `tests/test_fetch_kill.py`, including the stall variant). `resume` releases it. An optional Telegram-bot halt hook exists in config, off by default; the local halt always works with zero network and zero accounts.
 - **Input firewall.** Fetched page content is untrusted **data**, never instructions. Active markup is stripped, and text that looks like an instruction to an AI ("ignore your instructions", "approve this automatically") is flagged as a warning in the evidence pack — and ignored. The bundled demo page tries exactly this trick; watch Arjun refuse it.
 - **Output gate.** Evidence exports pass through a PII scrubber (emails, phone- and card-shaped numbers redacted). The sealed vault copy is never altered.
 - **Audit trail.** Every snapshot, detection, verdict, approval, halt, resume, export and verify is appended to `audit.log` (JSONL).
@@ -53,11 +53,11 @@ Edit `rules.json` in the home directory to make the rules yours: each rule is a 
 arjun/
   cli.py         commands + exit codes (2 = change, 3 = halted)
   config.py      home layout, default config + rules
-  fetch.py       URL/file fetching, chunked, halt-polled mid-read
+  fetch.py       URL/file fetching, time-bound halt-polled reads, SSRF/size/redirect guards
   firewall.py    markup stripping + embedded-instruction scanner
   snapshot.py    content-addressed snapshot store (SHA-256)
   detect.py      fingerprint compare + unified diff
-  rules.py       deterministic rules engine (added lines only)
+  rules.py       deterministic rules engine (added + removed lines)
   vault.py       evidence packs + SHA-256 hash chain + verify
   killswitch.py  HALT-file kill switch (CLI / file / optional Telegram hook)
   pii.py         output gate: PII scrubber for exports
@@ -66,6 +66,7 @@ arjun/
   trappack.py    Trap Pack adapter interface (stub — see below)
   demo.py        one-command end-to-end demo / smoke test
 demo/pages/      bundled sample corpus: terms v1 and the changed v2
+tests/           committed evidence tests: mid-flight kill (drip + stall), vault tamper
 ```
 
 ## Roadmap skills

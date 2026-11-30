@@ -3,8 +3,12 @@
 The user's rules are plain data (``rules.json``): each rule is a literal
 substring or, when prefixed with ``re:``, a regular expression, plus a
 severity (``block`` or ``warn``) and a human message. Rules are checked
-against the lines a change ADDS — the question is never "does this page
-contain X" but "did this change introduce X".
+against the lines a change ADDS and the lines it REMOVES — the question
+is never "does this page contain X" but "did this change introduce X,
+or did it quietly delete the wording that protected me from X". A
+change that deletes a protection clause must not read CLEAN just
+because it added nothing bad. Removal verdicts are labelled distinctly
+(``direction: "removed"``, message prefixed ``removed:``).
 
 No model is involved in the default mode: the same input always yields
 the same verdicts, which is what makes the verdict presentable as
@@ -20,16 +24,24 @@ def _matches(rule: dict, line: str) -> bool:
     return pattern.lower() in line.lower()
 
 
-def check_rules(rules: list, added_lines):
-    """Evaluate rules against added lines. Returns a list of verdicts."""
+def check_rules(rules: list, lines, direction: str = "added"):
+    """Evaluate rules against changed lines. Returns a list of verdicts.
+
+    ``direction`` is "added" (lines the change introduced) or "removed"
+    (lines the change deleted); removal verdicts are labelled as such.
+    """
     verdicts = []
     for rule in rules:
-        hits = [ln for ln in added_lines if _matches(rule, ln)]
+        hits = [ln for ln in lines if _matches(rule, ln)]
         if hits:
+            message = rule.get("message", "")
+            if direction == "removed":
+                message = "removed: " + message
             verdicts.append({
                 "rule_id": rule.get("id", "?"),
                 "severity": rule.get("severity", "warn"),
-                "message": rule.get("message", ""),
+                "message": message,
+                "direction": direction,
                 "matched_lines": hits,
             })
     return verdicts

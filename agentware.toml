@@ -25,7 +25,8 @@ promise-ledger = "Tracks company promises and flags drift."
 
 [safety]
 kill_switch = true
-kill_switch_modes = ["cli-command", "halt-file", "telegram-hook-optional-off-by-default"]
+kill_switch_modes = ["cli-command", "halt-file"]
+telegram_halt_hook = "not implemented — config surface only, off by default (roadmap)"
 evidence_hash_chain = "sha256"
 approval_gate = true
 input_firewall = "fetched content is untrusted data; embedded instructions are flagged, never followed"
@@ -35,7 +36,9 @@ audit_trail = "append-only-jsonl"
 [model]
 default = "none — deterministic rules-only mode, no API key, $0 running cost"
 optional_hook = "local model (e.g. Ollama), config-gated, off by default"
+hook_status = "stub — advisory only, never on the verdict path, not tested against a live local model"
 
 [trappack]
-status = "adapter-interface-stub-only"
+enabled = false
+status = "disabled — adapter interface stub only; pack not delivered (receipt unconfirmed)"
 note = "Trap Pack not yet delivered (receipt unconfirmed); core loop makes no assumptions about its contents."
